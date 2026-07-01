@@ -62,11 +62,23 @@ export function resetReminderStore(): void {
 async function saveReminder(r: ScheduledReminder): Promise<void> {
   const s = st();
   await s.write(REMINDER_PREFIX + r.bookingRef, JSON.stringify(r));
-  const raw = await s.read(REMINDER_INDEX_KEY);
-  let list: string[] = raw ? JSON.parse(raw) : [];
-  if (!list.includes(r.bookingRef)) {
+
+  // Atomic add-to-index with verify-retry loop — prevents concurrent saves from
+  // clobbering each other (mirrors addToIndexAtomically in storage.ts).
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const raw = await s.read(REMINDER_INDEX_KEY);
+    let list: string[] = raw ? JSON.parse(raw) : [];
+    if (list.includes(r.bookingRef)) return; // already present
     list.push(r.bookingRef);
+    list.sort(); // deterministic order prevents false conflict below
     await s.write(REMINDER_INDEX_KEY, JSON.stringify(list));
+
+    // Verify: re-read and check our ref is still in the list
+    const verifyRaw = await s.read(REMINDER_INDEX_KEY);
+    const verifyList: string[] = verifyRaw ? JSON.parse(verifyRaw) : [];
+    if (verifyList.includes(r.bookingRef)) return;
+
+    // Our write was clobbered — retry
   }
 }
 
@@ -135,18 +147,34 @@ export async function scheduleReminderRaw(
 
 /**
  * Cancel (delete) a scheduled reminder by booking ref.
+ * Uses a verify-retry loop on the index to prevent concurrent saves from
+ * clobbering the removal (mirrors addToIndexAtomically in storage.ts).
  */
 export async function cancelReminder(ref: string): Promise<void> {
   const s = st();
-  // Remove from index
-  const raw = await s.read(REMINDER_INDEX_KEY);
-  if (raw) {
-    let list: string[] = JSON.parse(raw);
-    list = list.filter((r) => r !== ref);
+
+  // Atomically remove from index with verify-retry loop
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const raw = await s.read(REMINDER_INDEX_KEY);
+    if (!raw) break; // no index to update
+    const list: string[] = JSON.parse(raw);
+    const idx = list.indexOf(ref);
+    if (idx < 0) break; // already gone — done
+
+    list.splice(idx, 1);
+    list.sort(); // deterministic order prevents false conflict in verify step
     await s.write(REMINDER_INDEX_KEY, JSON.stringify(list));
+
+    // Verify: re-read and check our ref is gone
+    const verifyRaw = await s.read(REMINDER_INDEX_KEY);
+    const verifyList: string[] = verifyRaw ? JSON.parse(verifyRaw) : [];
+    if (!verifyList.includes(ref)) break;
+
+    // Our write was clobbered — retry
   }
+
   // Delete the reminder record
-  await st().delete(REMINDER_PREFIX + ref);
+  await s.delete(REMINDER_PREFIX + ref);
 }
 
 async function sendReminderMessage(
