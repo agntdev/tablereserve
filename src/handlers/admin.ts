@@ -207,6 +207,7 @@ composer.callbackQuery("admin:settings", async (ctx) => {
         [inlineButton("🔔 Reminder timing", "admin:settings:reminder")],
         [inlineButton("🌍 Timezone", "admin:settings:timezone")],
         [inlineButton("👤 Guest info fields", "admin:settings:guestfields")],
+        [inlineButton("🔔 Notifications", "admin:settings:notifications")],
         [inlineButton("⬅️ Back to admin", "admin:back")],
       ]),
     },
@@ -424,11 +425,22 @@ composer.callbackQuery("admin:settings:guestfields:name", async (ctx) => {
   const owner = await store.getOwnerAccount();
   owner.requiredGuestFields.name = !owner.requiredGuestFields.name;
   await store.saveOwnerAccount(owner);
-  // Re-render
-  ctx.callbackQuery.data = "admin:settings:guestfields";
-  await ctx.editMessageText("Updated.", {
-    reply_markup: inlineKeyboard([[inlineButton("⬅️ Back", "admin:settings:guestfields")]]),
-  });
+  // Re-render the full guest-fields status screen
+  const nameStatus = owner.requiredGuestFields.name ? "✅ Required" : "Optional";
+  const phoneStatus = owner.requiredGuestFields.phone ? "✅ Required" : "Optional";
+  await ctx.editMessageText(
+    "👤 Guest info fields\n\n" +
+    `Name: ${nameStatus}\n` +
+    `Phone: ${phoneStatus}\n\n` +
+    "Tap to toggle:",
+    {
+      reply_markup: inlineKeyboard([
+        [inlineButton(`Name: ${nameStatus}`, "admin:settings:guestfields:name")],
+        [inlineButton(`Phone: ${phoneStatus}`, "admin:settings:guestfields:phone")],
+        [inlineButton("⬅️ Back", "admin:settings")],
+      ]),
+    },
+  );
 });
 
 composer.callbackQuery("admin:settings:guestfields:phone", async (ctx) => {
@@ -438,9 +450,133 @@ composer.callbackQuery("admin:settings:guestfields:phone", async (ctx) => {
   const owner = await store.getOwnerAccount();
   owner.requiredGuestFields.phone = !owner.requiredGuestFields.phone;
   await store.saveOwnerAccount(owner);
-  await ctx.editMessageText("Updated.", {
-    reply_markup: inlineKeyboard([[inlineButton("⬅️ Back", "admin:settings:guestfields")]]),
-  });
+  // Re-render the full guest-fields status screen
+  const nameStatus = owner.requiredGuestFields.name ? "✅ Required" : "Optional";
+  const phoneStatus = owner.requiredGuestFields.phone ? "✅ Required" : "Optional";
+  await ctx.editMessageText(
+    "👤 Guest info fields\n\n" +
+    `Name: ${nameStatus}\n` +
+    `Phone: ${phoneStatus}\n\n` +
+    "Tap to toggle:",
+    {
+      reply_markup: inlineKeyboard([
+        [inlineButton(`Name: ${nameStatus}`, "admin:settings:guestfields:name")],
+        [inlineButton(`Phone: ${phoneStatus}`, "admin:settings:guestfields:phone")],
+        [inlineButton("⬅️ Back", "admin:settings")],
+      ]),
+    },
+  );
+});
+
+// ── Notification preferences ──────────────────────────────────────────────────
+
+composer.callbackQuery("admin:settings:notifications", async (ctx) => {
+  await ctx.answerCallbackQuery();
+  if (!(await requireOwner(ctx))) return;
+
+  const store = getStore();
+  const owner = await store.getOwnerAccount();
+  const nb = owner.notificationPrefs.newBooking ? "✅ On" : "Off";
+  const ns = owner.notificationPrefs.noShow ? "✅ On" : "Off";
+  const ds = owner.notificationPrefs.dailySummary ? "✅ On" : "Off";
+
+  await ctx.editMessageText(
+    "🔔 Notification preferences\n\n" +
+    `New bookings: ${nb}\n` +
+    `No-shows: ${ns}\n` +
+    `Daily summary: ${ds}\n\n` +
+    "Tap to toggle:",
+    {
+      reply_markup: inlineKeyboard([
+        [inlineButton(`New bookings: ${nb}`, "admin:settings:notif:newbooking")],
+        [inlineButton(`No-shows: ${ns}`, "admin:settings:notif:noshow")],
+        [inlineButton(`Daily summary: ${ds}`, "admin:settings:notif:dailysummary")],
+        [inlineButton("⬅️ Back", "admin:settings")],
+      ]),
+    },
+  );
+});
+
+composer.callbackQuery("admin:settings:notif:newbooking", async (ctx) => {
+  await ctx.answerCallbackQuery();
+  if (!(await requireOwner(ctx))) return;
+  const store = getStore();
+  const owner = await store.getOwnerAccount();
+  owner.notificationPrefs.newBooking = !owner.notificationPrefs.newBooking;
+  await store.saveOwnerAccount(owner);
+  // Re-render
+  const nb = owner.notificationPrefs.newBooking ? "✅ On" : "Off";
+  const ns = owner.notificationPrefs.noShow ? "✅ On" : "Off";
+  const ds = owner.notificationPrefs.dailySummary ? "✅ On" : "Off";
+  await ctx.editMessageText(
+    "🔔 Notification preferences\n\n" +
+    `New bookings: ${nb}\n` +
+    `No-shows: ${ns}\n` +
+    `Daily summary: ${ds}\n\n` +
+    "Tap to toggle:",
+    {
+      reply_markup: inlineKeyboard([
+        [inlineButton(`New bookings: ${nb}`, "admin:settings:notif:newbooking")],
+        [inlineButton(`No-shows: ${ns}`, "admin:settings:notif:noshow")],
+        [inlineButton(`Daily summary: ${ds}`, "admin:settings:notif:dailysummary")],
+        [inlineButton("⬅️ Back", "admin:settings")],
+      ]),
+    },
+  );
+});
+
+composer.callbackQuery("admin:settings:notif:noshow", async (ctx) => {
+  await ctx.answerCallbackQuery();
+  if (!(await requireOwner(ctx))) return;
+  const store = getStore();
+  const owner = await store.getOwnerAccount();
+  owner.notificationPrefs.noShow = !owner.notificationPrefs.noShow;
+  await store.saveOwnerAccount(owner);
+  const nb = owner.notificationPrefs.newBooking ? "✅ On" : "Off";
+  const ns = owner.notificationPrefs.noShow ? "✅ On" : "Off";
+  const ds = owner.notificationPrefs.dailySummary ? "✅ On" : "Off";
+  await ctx.editMessageText(
+    "🔔 Notification preferences\n\n" +
+    `New bookings: ${nb}\n` +
+    `No-shows: ${ns}\n` +
+    `Daily summary: ${ds}\n\n` +
+    "Tap to toggle:",
+    {
+      reply_markup: inlineKeyboard([
+        [inlineButton(`New bookings: ${nb}`, "admin:settings:notif:newbooking")],
+        [inlineButton(`No-shows: ${ns}`, "admin:settings:notif:noshow")],
+        [inlineButton(`Daily summary: ${ds}`, "admin:settings:notif:dailysummary")],
+        [inlineButton("⬅️ Back", "admin:settings")],
+      ]),
+    },
+  );
+});
+
+composer.callbackQuery("admin:settings:notif:dailysummary", async (ctx) => {
+  await ctx.answerCallbackQuery();
+  if (!(await requireOwner(ctx))) return;
+  const store = getStore();
+  const owner = await store.getOwnerAccount();
+  owner.notificationPrefs.dailySummary = !owner.notificationPrefs.dailySummary;
+  await store.saveOwnerAccount(owner);
+  const nb = owner.notificationPrefs.newBooking ? "✅ On" : "Off";
+  const ns = owner.notificationPrefs.noShow ? "✅ On" : "Off";
+  const ds = owner.notificationPrefs.dailySummary ? "✅ On" : "Off";
+  await ctx.editMessageText(
+    "🔔 Notification preferences\n\n" +
+    `New bookings: ${nb}\n` +
+    `No-shows: ${ns}\n` +
+    `Daily summary: ${ds}\n\n` +
+    "Tap to toggle:",
+    {
+      reply_markup: inlineKeyboard([
+        [inlineButton(`New bookings: ${nb}`, "admin:settings:notif:newbooking")],
+        [inlineButton(`No-shows: ${ns}`, "admin:settings:notif:noshow")],
+        [inlineButton(`Daily summary: ${ds}`, "admin:settings:notif:dailysummary")],
+        [inlineButton("⬅️ Back", "admin:settings")],
+      ]),
+    },
+  );
 });
 
 // ── View a booking by ref ────────────────────────────────────────────

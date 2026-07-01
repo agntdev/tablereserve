@@ -3,7 +3,7 @@ import { setDefaultCommands } from "./toolkit/index.js";
 import { startReminderPoller } from "./reminder.js";
 import { sendDailySummary } from "./notifications.js";
 import { getStore } from "./storage.js";
-import { addDays, now } from "./clock.js";
+import { now, todayDate } from "./clock.js";
 
 async function main() {
   const token = process.env.BOT_TOKEN;
@@ -35,8 +35,7 @@ function scheduleDailySummary(sendMessage: (chatId: number | string, text: strin
     try {
       const store = getStore();
       const config = await store.getVenueConfig();
-      const today = now();
-      const todayStr = today.toISOString().slice(0, 10);
+      const todayStr = todayDate(config.timezone);
       if (todayStr === lastSentDate) return; // already sent today
 
       // Check if current hour matches 09:00 in venue timezone (approximate)
@@ -45,7 +44,7 @@ function scheduleDailySummary(sendMessage: (chatId: number | string, text: strin
           hour: "numeric",
           hour12: false,
           timeZone: config.timezone,
-        }).format(today),
+        }).format(now()),
         10,
       );
       if (hour === 9) {

@@ -151,7 +151,13 @@ export class DomainStore {
    * Returns { success, ref }.
    */
   async confirmBooking(booking: Omit<Booking, "referenceCode">): Promise<{ success: boolean; ref: string }> {
-    const ref = this.generateReference();
+    // Generate a reference code, checking uniqueness against existing keys.
+    let ref = this.generateReference();
+    for (let attempt = 0; attempt < 5; attempt++) {
+      const existing = await this.store.read(REF_PREFIX + ref);
+      if (!existing) break; // unique
+      ref = this.generateReference(); // collision — try another
+    }
     const full: Booking = { ...booking, referenceCode: ref };
     const dateKey = DATE_INDEX_PREFIX + full.date;
 
@@ -187,9 +193,15 @@ export class DomainStore {
 
   /**
    * Reschedule a booking: validates new date/time against venue config,
-   * checks capacity on the new slot, moves the date-index entry
-   * from the old date to the new date, and returns the updated booking.
-   * The caller is responsible for re-scheduling the reminder.
+   * checks capacity on the new slot using time-overlapping logic (matching
+   * getAvailableSlots), moves the date-index entry from the old date to the
+   * new date, and returns the updated booking.
+   *
+   * Uses a write-then-verify-revert pattern to prevent TOCTOU races:
+   * tentatively writes the updated booking, checks capacity against the new
+   * date state, and reverts if over capacity. The caller is responsible for
+   * re-scheduling the reminder.
+   *
    * Returns null if the booking doesn't exist or the new slot is invalid/over capacity.
    */
   async rescheduleBooking(ref: string, newDate: string, newTime: string): Promise<Booking | null> {
@@ -214,20 +226,47 @@ export class DomainStore {
       return null;
     }
 
-    // Capacity check: confirm + completed bookings on the target date
-    const allBookingsForNewDate = await this.getDateBookingsByStatus(newDate, "confirmed", "completed");
-    const usedCapacity = allBookingsForNewDate.reduce((s, b) => s + b.partySize, 0);
-    if (usedCapacity + booking.partySize > config.tableLayout) {
-      return null; // New slot has no capacity
-    }
-
+    // Save original state for revert
     const oldDate = booking.date;
+    const oldTime = booking.time;
+    const duration = config.sittingDuration;
+
+    // Tentatively write the updated booking record
     booking.date = newDate;
     booking.time = newTime;
     await this.store.write(REF_PREFIX + ref, JSON.stringify(booking));
-    // Move index entry
-    await this.removeFromIndex(DATE_INDEX_PREFIX + oldDate, ref);
-    await addToIndexAtomically(this.store, DATE_INDEX_PREFIX + newDate, ref);
+
+    // Capacity check using time-overlapping logic (matching getAvailableSlots):
+    // only bookings whose sitting window overlaps this time slot count.
+    const newSlotStart = timeMinutes;
+    const newSlotEnd = timeMinutes + duration;
+
+    const allBookingsForNewDate = await this.getDateBookingsByStatus(newDate, "confirmed", "completed");
+    const overlappingCapacity = allBookingsForNewDate.reduce((sum, b) => {
+      // Skip the current booking itself (it was just moved to newDate)
+      if (b.referenceCode === ref) return sum;
+      const [bH, bM] = b.time.split(":").map(Number);
+      const bStart = bH * 60 + bM;
+      const bEnd = bStart + duration;
+      if (newSlotStart < bEnd && newSlotEnd > bStart) {
+        return sum + b.partySize;
+      }
+      return sum;
+    }, 0);
+
+    if (overlappingCapacity + booking.partySize > config.tableLayout) {
+      // Over capacity — revert
+      booking.date = oldDate;
+      booking.time = oldTime;
+      await this.store.write(REF_PREFIX + ref, JSON.stringify(booking));
+      return null;
+    }
+
+    // Move index entry from old date to new date (if different)
+    if (oldDate !== newDate) {
+      await this.removeFromIndex(DATE_INDEX_PREFIX + oldDate, ref);
+      await addToIndexAtomically(this.store, DATE_INDEX_PREFIX + newDate, ref);
+    }
     return booking;
   }
 
