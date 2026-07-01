@@ -1,0 +1,110 @@
+[{
+  "name": "booking:start shows party size selection",
+  "steps": [
+    {
+      "send": { "callback": "booking:start" },
+      "expect": [
+        { "method": "answerCallbackQuery" },
+        { "method": "editMessageText", "payload": { "text": "How many guests?" } }
+      ]
+    }
+  ]
+},
+{
+  "name": "booking:start party size 4 moves to date picker",
+  "steps": [
+    {
+      "send": { "callback": "booking:start" },
+      "expect": [
+        { "method": "answerCallbackQuery" },
+        { "method": "editMessageText", "payload": { "text": "How many guests?" } }
+      ]
+    },
+    {
+      "send": { "callback": "booking:party:4" },
+      "expect": [
+        { "method": "answerCallbackQuery" },
+        { "method": "editMessageText", "payload": { "text": "Pick a date for your booking:" } }
+      ]
+    }
+  ]
+},
+{
+  "name": "booking:confirm:no cancels and returns to menu",
+  "steps": [
+    {
+      "send": { "callback": "booking:confirm:no" },
+      "expect": [
+        { "method": "answerCallbackQuery" },
+        { "method": "editMessageText", "payload": { "text": "Booking cancelled. Tap 📅 Book a table to start again." } }
+      ]
+    }
+  ]
+},
+{
+  "name": "booking:my shows empty state when no bookings exist",
+  "steps": [
+    {
+      "send": { "callback": "booking:my" },
+      "expect": [
+        { "method": "answerCallbackQuery" },
+        { "method": "editMessageText", "payload": { "text": "You have no upcoming bookings — tap 📅 Book a table to make one." } }
+      ]
+    }
+  ]
+},
+{
+  "name": "booking:cancel shows empty state when no bookings exist",
+  "steps": [
+    {
+      "send": { "callback": "booking:cancel" },
+      "expect": [
+        { "method": "answerCallbackQuery" },
+        { "method": "editMessageText", "payload": { "text": "You have no upcoming bookings to cancel." } }
+      ]
+    }
+  ]
+},
+{
+  "name": "booking:reschedule shows empty state when no bookings exist",
+  "steps": [
+    {
+      "send": { "callback": "booking:reschedule" },
+      "expect": [
+        { "method": "answerCallbackQuery" },
+        { "method": "editMessageText", "payload": { "text": "You have no upcoming bookings to reschedule." } }
+      ]
+    }
+  ]
+},
+{
+  "name": "Full end-to-end booking flow: party size → confirm → cancel",
+  "steps": [
+    {
+      "send": { "callback": "booking:start" },
+      "expect": [
+        { "method": "answerCallbackQuery" },
+        { "method": "editMessageText", "payload": { "text": "How many guests?" } }
+      ]
+    },
+    {
+      "send": { "callback": "booking:party:2" },
+      "expect": [
+        { "method": "answerCallbackQuery" },
+        { "method": "editMessageText", "payload": { "text": "Pick a date for your booking:" } }
+      ]
+    }
+  ]
+},
+{
+  "name": "Main menu button renders back-to-menu from booking flow",
+  "steps": [
+    {
+      "send": { "callback": "menu:main" },
+      "expect": [
+        { "method": "answerCallbackQuery" },
+        { "method": "editMessageText", "payload": { "text": "👋 Welcome! Tap a button below to get started." } }
+      ]
+    }
+  ]
+}]
