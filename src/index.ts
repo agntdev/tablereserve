@@ -1,5 +1,6 @@
 import { buildBot } from "./bot.js";
 import { setDefaultCommands } from "./toolkit/index.js";
+import { startReminderPoller } from "./reminder.js";
 
 async function main() {
   const token = process.env.BOT_TOKEN;
@@ -11,6 +12,8 @@ async function main() {
   // Publish the "/" command list to Telegram (discoverability). A button-first
   // bot exposes only /start + /help; everything else is reached via menu buttons.
   await setDefaultCommands(bot);
+  // Start the reminder poller (checks every 60s for due reminders)
+  startReminderPoller(bot);
   bot.start();
 }
 

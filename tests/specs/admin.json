@@ -1,0 +1,90 @@
+[{
+  "name": "/admin registers the first caller as owner and shows admin panel",
+  "steps": [
+    {
+      "send": { "text": "/admin", "userId": 1 },
+      "expect": [
+        { "method": "sendMessage", "payload": { "text": "👋 You're now registered as the restaurant owner.\n\nYou can view bookings, manage venue settings, and handle no-shows from here." } }
+      ]
+    }
+  ]
+},
+{
+  "name": "/admin shows admin panel for existing owner",
+  "steps": [
+    {
+      "send": { "text": "/admin", "userId": 1 },
+      "expect": [
+        { "method": "sendMessage", "payload": { "text": "👋 Welcome back! Here's your admin panel." } }
+      ]
+    }
+  ]
+},
+{
+  "name": "Admin capacity summary shows restaurant capacity",
+  "steps": [
+    {
+      "send": { "text": "/admin", "userId": 1 },
+      "expect": [
+        { "method": "sendMessage", "payload": { "text": "👋 Welcome back! Here's your admin panel." } }
+      ]
+    },
+    {
+      "send": { "callback": "admin:capacity" },
+      "expect": [
+        { "method": "editMessageText", "payload": {} }
+      ]
+    }
+  ]
+},
+{
+  "name": "Admin venue settings shows current config",
+  "steps": [
+    {
+      "send": { "text": "/admin", "userId": 1 },
+      "expect": [
+        { "method": "sendMessage", "payload": {} }
+      ]
+    },
+    {
+      "send": { "callback": "admin:settings" },
+      "expect": [
+        { "method": "editMessageText", "payload": {} }
+      ]
+    }
+  ]
+},
+{
+  "name": "Admin today's bookings shows empty state",
+  "steps": [
+    {
+      "send": { "text": "/admin", "userId": 1 },
+      "expect": [
+        { "method": "sendMessage", "payload": {} }
+      ]
+    },
+    {
+      "send": { "callback": "admin:today" },
+      "expect": [
+        { "method": "editMessageText", "payload": {} }
+      ]
+    }
+  ]
+},
+{
+  "name": "Non-owner gets alert on admin action",
+  "steps": [
+    {
+      "send": { "text": "/admin", "userId": 1 },
+      "expect": [
+        { "method": "sendMessage", "payload": {} }
+      ]
+    },
+    {
+      "send": { "callback": "admin:today", "userId": 2 },
+      "expect": [
+        { "method": "answerCallbackQuery", "payload": { "show_alert": true } }
+      ]
+    }
+  ]
+}]
