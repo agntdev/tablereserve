@@ -111,6 +111,66 @@ export class DomainStore {
     await this.addToIndex(DATE_INDEX_PREFIX + booking.date, booking.referenceCode);
   }
 
+  /**
+   * Confirm a new booking with an atomicity guard: writes the booking,
+   * then verifies capacity hasn't been exceeded (handles concurrent
+   * booking attempts by checking the final state and reverting if over).
+   * Returns { success, ref }.
+   */
+  async confirmBooking(booking: Omit<Booking, "referenceCode">): Promise<{ success: boolean; ref: string }> {
+    const ref = this.generateReference();
+    const full: Booking = { ...booking, referenceCode: ref };
+    const dateKey = DATE_INDEX_PREFIX + full.date;
+
+    // 1. Tentatively write the booking record
+    await this.store.write(REF_PREFIX + ref, JSON.stringify(full));
+
+    // 2. Add to date index
+    const raw = await this.store.read(dateKey);
+    let list: string[] = raw ? JSON.parse(raw) : [];
+    list.push(ref);
+    await this.store.write(dateKey, JSON.stringify(list));
+
+    // 3. Verify: re-read all bookings for this date and check capacity
+    const config = await this.getVenueConfig();
+    const freshRaw = await this.store.read(dateKey);
+    const freshList: string[] = freshRaw ? JSON.parse(freshRaw) : [];
+    const allDateBookings = await this.resolveBookings(freshList);
+    const usedCapacity = allDateBookings
+      .filter((b) => b.status === "confirmed" || b.status === "completed")
+      .reduce((s, b) => s + b.partySize, 0);
+
+    if (usedCapacity > config.tableLayout) {
+      // Over capacity — revert: remove from date index and cancel the booking
+      await this.removeFromIndex(dateKey, ref);
+      full.status = "cancelled";
+      await this.store.write(REF_PREFIX + ref, JSON.stringify(full));
+      return { success: false, ref };
+    }
+
+    // 4. Add to user index
+    await this.addToIndex(USER_INDEX_PREFIX + full.guestId, ref);
+    return { success: true, ref };
+  }
+
+  /**
+   * Reschedule a booking: updates date/time, moves the date-index entry
+   * from the old date to the new date, and returns the updated booking.
+   * The caller is responsible for re-scheduling the reminder.
+   */
+  async rescheduleBooking(ref: string, newDate: string, newTime: string): Promise<Booking | null> {
+    const booking = await this.getBooking(ref);
+    if (!booking) return null;
+    const oldDate = booking.date;
+    booking.date = newDate;
+    booking.time = newTime;
+    await this.store.write(REF_PREFIX + ref, JSON.stringify(booking));
+    // Move index entry
+    await this.removeFromIndex(DATE_INDEX_PREFIX + oldDate, ref);
+    await this.addToIndex(DATE_INDEX_PREFIX + newDate, ref);
+    return booking;
+  }
+
   async updateBookingStatus(ref: string, status: BookingStatus): Promise<boolean> {
     const booking = await this.getBooking(ref);
     if (!booking) return false;
@@ -206,7 +266,9 @@ export class DomainStore {
 
   /** Generate available time slots for a given date, excluding times that
    *  would conflict with existing bookings (non-overlapping sitting windows)
-   *  or fall within the minimum lead time. */
+   *  or fall within the minimum lead time. Capacity check is scoped to
+   *  overlapping time windows only — a booking at 09:00 does not consume
+   *  capacity from a booking at 18:00. */
   async getAvailableSlots(date: string, partySize: number): Promise<string[]> {
     const config = await this.getVenueConfig();
     const [openH, openM] = config.openingHours.open.split(":").map(Number);
@@ -228,31 +290,33 @@ export class DomainStore {
     // Get confirmed bookings for this date
     const bookings = await this.getDateBookingsByStatus(date, "confirmed");
 
-    // Remove slots that overlap with existing bookings
+    // Remove slots that overlap with existing bookings or exceed capacity
+    // at the same time window
     const available = allSlots.filter((slot) => {
       const [sH, sM] = slot.split(":").map(Number);
       const slotStart = sH * 60 + sM;
+      const slotEnd = slotStart + duration;
 
       // Check lead time: for "today", slot must be at least leadTime minutes away
       const [y, m, d] = date.split("-").map(Number);
       const slotDate = new Date(Date.UTC(y, m - 1, d, sH, sM));
       if (slotDate.getTime() <= nowMs + leadMs) return false;
 
-      const slotEnd = slotStart + duration;
-
-      for (const b of bookings) {
+      // Find overlapping bookings (those whose time window intersects this slot)
+      const overlapping = bookings.filter((b) => {
         const [bH, bM] = b.time.split(":").map(Number);
         const bStart = bH * 60 + bM;
         const bEnd = bStart + duration;
-        if (slotStart < bEnd && slotEnd > bStart) return false;
-      }
+        return slotStart < bEnd && slotEnd > bStart;
+      });
+
+      // Check capacity within the overlapping window only
+      const overlappingCapacity = overlapping.reduce((s, b) => s + b.partySize, 0);
+      const remaining = config.tableLayout - overlappingCapacity;
+      if (partySize > remaining) return false;
+
       return true;
     });
-
-    // Also filter by remaining capacity
-    const bookedCapacity = bookings.reduce((s, b) => s + b.partySize, 0);
-    const remaining = config.tableLayout - bookedCapacity;
-    if (partySize > remaining) return [];
 
     return available;
   }
@@ -293,6 +357,21 @@ export class DomainStore {
       return JSON.parse(raw);
     } catch {
       return [];
+    }
+  }
+
+  private async removeFromIndex(key: string, value: string): Promise<void> {
+    const raw = await this.store.read(key);
+    if (!raw) return;
+    try {
+      let list: string[] = JSON.parse(raw);
+      const idx = list.indexOf(value);
+      if (idx >= 0) {
+        list = list.filter((v) => v !== value);
+        await this.store.write(key, JSON.stringify(list));
+      }
+    } catch {
+      // corrupt index — leave it alone
     }
   }
 

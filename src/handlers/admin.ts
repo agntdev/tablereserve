@@ -5,8 +5,9 @@ import {
   inlineKeyboard,
   paginate,
 } from "../toolkit/index.js";
-import { getStore, type VenueConfig } from "../storage.js";
-import { todayDate } from "../clock.js";
+import { getStore } from "../storage.js";
+import { todayDate, addDays } from "../clock.js";
+import { notifyNoShow, sendDailySummary } from "../notifications.js";
 
 const composer = new Composer<Ctx>();
 
@@ -37,6 +38,7 @@ function adminKeyboard() {
   return inlineKeyboard([
     [inlineButton("📋 Today's bookings", "admin:today")],
     [inlineButton("📊 Capacity summary", "admin:capacity")],
+    [inlineButton("📬 Send daily summary", "admin:dailysummary")],
     [inlineButton("⚙️ Venue settings", "admin:settings")],
     [inlineButton("🔍 View a booking", "admin:lookup")],
     [inlineButton("❓ Help", "menu:help")],
@@ -55,7 +57,19 @@ async function requireOwner(ctx: Ctx): Promise<boolean> {
   return true;
 }
 
-// ── Today's bookings ─────────────────────────────────────────────────
+// ── Send daily summary on demand ─────────────────────────────────────
+
+composer.callbackQuery("admin:dailysummary", async (ctx) => {
+  await ctx.answerCallbackQuery();
+  if (!(await requireOwner(ctx))) return;
+
+  await sendDailySummary((c: number | string, t: string, o?: any) => ctx.api.sendMessage(c, t, o));
+  await ctx.editMessageText("📊 Daily summary sent!", {
+    reply_markup: inlineKeyboard([[inlineButton("⬅️ Back to admin", "admin:back")]]),
+  });
+});
+
+// ── Today's bookings (paginated) ──────────────────────────────────────
 
 composer.callbackQuery("admin:today", async (ctx) => {
   await ctx.answerCallbackQuery();
@@ -74,18 +88,53 @@ composer.callbackQuery("admin:today", async (ctx) => {
     return;
   }
 
-  const lines = bookings.map((b, i) =>
-    `${i + 1}. \`${b.referenceCode}\` — ${b.time} · ${b.partySize} guests · ${b.status}\n` +
-    `   ${b.guestInfo.name ?? "No name"}${b.guestInfo.phone ? ` · ${b.guestInfo.phone}` : ""}`,
-  );
-
-  await ctx.editMessageText(
-    `📋 Today's bookings (${bookings.length}):\n\n${lines.join("\n\n")}`,
-    { parse_mode: "MarkdownV2" },
-  );
+  // Show first page of bookings, paginated at 5 per page
+  await showBookingsPage(ctx, bookings, 0);
 });
 
-// ── Capacity summary ─────────────────────────────────────────────────
+async function showBookingsPage(ctx: Ctx, allBookings: Awaited<ReturnType<ReturnType<typeof getStore>["getDateBookingsByStatus"]>>, page: number): Promise<void> {
+  const p = paginate(allBookings.map((b) => ({
+    referenceCode: b.referenceCode,
+    time: b.time,
+    partySize: b.partySize,
+    status: b.status,
+    guestName: b.guestInfo.name ?? "No name",
+    guestPhone: b.guestInfo.phone,
+  })), { page, perPage: 5, callbackPrefix: "admin:today:page" });
+
+  const lines = p.pageItems.map((b) =>
+    `\`${b.referenceCode}\` — ${b.time} · ${b.partySize} guests · ${b.status}\n` +
+    `${b.guestName}${b.guestPhone ? ` · ${b.guestPhone}` : ""}`,
+  );
+
+  const controls = p.controls.inline_keyboard.length > 0
+    ? inlineKeyboard([
+        ...p.controls.inline_keyboard,
+        [inlineButton("⬅️ Back to admin", "admin:back")],
+      ])
+    : inlineKeyboard([[inlineButton("⬅️ Back to admin", "admin:back")]]);
+
+  await ctx.editMessageText(
+    `📋 Today's bookings (${allBookings.length}):\n\n${lines.join("\n\n")}`,
+    { reply_markup: controls, parse_mode: "MarkdownV2" },
+  );
+}
+
+// Pagination callbacks for today's bookings
+composer.callbackQuery(/^admin:today:page:(prev|next):(\d+)$/, async (ctx) => {
+  await ctx.answerCallbackQuery();
+  if (!(await requireOwner(ctx))) return;
+
+  const targetPage = parseInt(ctx.match[2], 10);
+  const store = getStore();
+  const config = await store.getVenueConfig();
+  const today = todayDate(config.timezone);
+  const bookings = await store.getDateBookingsByStatus(today, "confirmed", "completed");
+
+  await showBookingsPage(ctx, bookings, targetPage);
+});
+
+// ── Capacity summary (7-day forecast) ────────────────────────────────
 
 composer.callbackQuery("admin:capacity", async (ctx) => {
   await ctx.answerCallbackQuery();
@@ -93,17 +142,23 @@ composer.callbackQuery("admin:capacity", async (ctx) => {
 
   const store = getStore();
   const config = await store.getVenueConfig();
+  const tz = config.timezone;
 
-  const today = todayDate(config.timezone);
-  const todayBooked = await store.getBookedCapacity(today);
-  const todayAvailable = config.tableLayout - todayBooked;
+  const today = todayDate(tz);
 
-  // Get next 7 days
-  const dayLines = [formatDayLine(today, "Today", todayBooked, config.tableLayout)];
+  // Get next 7 days including today
+  const daysToShow = 7;
+  const dayLines: string[] = [];
 
-  // Show upcoming days
+  for (let i = 0; i < daysToShow; i++) {
+    const date = i === 0 ? today : addDays(i, tz);
+    const label = i === 0 ? "Today" : formatShortDate(date, tz);
+    const booked = await store.getBookedCapacity(date);
+    dayLines.push(formatDayLine(label, booked, config.tableLayout));
+  }
+
   await ctx.editMessageText(
-    `📊 Capacity\n\n` +
+    `📊 Capacity (next ${daysToShow} days)\n\n` +
     `Total capacity: ${config.tableLayout} covers\n` +
     `Sitting duration: ${config.sittingDuration} min\n\n` +
     `${dayLines.join("\n")}`,
@@ -115,8 +170,15 @@ composer.callbackQuery("admin:capacity", async (ctx) => {
   );
 });
 
-function formatDayLine(_date: string, label: string, booked: number, total: number): string {
-  const pct = Math.round((booked / total) * 100);
+function formatShortDate(dateStr: string, _tz: string): string {
+  const [y, m, d] = dateStr.split("-").map(Number);
+  const date = new Date(Date.UTC(y, m - 1, d));
+  const weekday = date.toLocaleDateString("en-US", { weekday: "short", timeZone: "UTC" });
+  return `${weekday} ${m}/${d}`;
+}
+
+function formatDayLine(label: string, booked: number, total: number): string {
+  const pct = total > 0 ? Math.round((booked / total) * 100) : 0;
   return `• ${label}: ${booked}/${total} booked (${pct}%)`;
 }
 
@@ -143,11 +205,54 @@ composer.callbackQuery("admin:settings", async (ctx) => {
         [inlineButton("🪑 Table layout", "admin:settings:layout")],
         [inlineButton("⏱ Lead time", "admin:settings:leadtime")],
         [inlineButton("🔔 Reminder timing", "admin:settings:reminder")],
+        [inlineButton("🌍 Timezone", "admin:settings:timezone")],
         [inlineButton("👤 Guest info fields", "admin:settings:guestfields")],
         [inlineButton("⬅️ Back to admin", "admin:back")],
       ]),
     },
   );
+});
+
+// ── Timezone setting ─────────────────────────────────────────────────
+
+composer.callbackQuery("admin:settings:timezone", async (ctx) => {
+  await ctx.answerCallbackQuery();
+  if (!(await requireOwner(ctx))) return;
+
+  ctx.session.step = "admin:settings:timezone";
+  await ctx.editMessageText(
+    "Enter your timezone (e.g. America/New_York, Europe/London, Asia/Tokyo, UTC):",
+    { reply_markup: inlineKeyboard([[inlineButton("⬅️ Back", "admin:settings")]]) },
+  );
+});
+
+composer.on("message:text", async (ctx, next) => {
+  if (ctx.session.step !== "admin:settings:timezone") return next();
+  const val = ctx.message.text.trim();
+
+  // Basic validation — accept any IANA-like timezone name
+  if (!/^[A-Za-z/_+-]+$/.test(val) || val.length < 2) {
+    await ctx.reply("Please enter a valid timezone (e.g. America/New_York, UTC).");
+    return;
+  }
+
+  // Verify it's a real timezone by trying to format a date with it
+  try {
+    new Intl.DateTimeFormat("en-US", { timeZone: val }).format(new Date());
+  } catch {
+    await ctx.reply("Couldn't find that timezone. Try something like America/New_York, Europe/London, or UTC.");
+    return;
+  }
+
+  const store = getStore();
+  const config = await store.getVenueConfig();
+  config.timezone = val;
+  await store.saveVenueConfig(config);
+
+  ctx.session.step = "idle";
+  await ctx.reply(`✅ Timezone updated to ${val}.`, {
+    reply_markup: inlineKeyboard([[inlineButton("⬅️ Back to admin", "admin:back")]]),
+  });
 });
 
 // Opening hours
@@ -171,7 +276,6 @@ composer.on("message:text", async (ctx, next) => {
   }
   ctx.session.adminHoursOpen = val;
   ctx.session.step = "admin:settings:hours:close";
-  // Edit the original /admin message
   await ctx.reply(`Open at ${val}. What time does it close? (e.g. 22:00)`);
 });
 
@@ -411,6 +515,13 @@ composer.callbackQuery(/^admin:no_show:([A-Z0-9-]+)$/, async (ctx) => {
       reply_markup: inlineKeyboard([[inlineButton("⬅️ Back to admin", "admin:back")]]),
     });
     return;
+  }
+
+  // Notify owner about the no-show
+  try {
+    await notifyNoShow((c: number | string, t: string, o?: any) => ctx.api.sendMessage(c, t, o), ref);
+  } catch {
+    // Non-fatal
   }
 
   await ctx.editMessageText(`🚫 Booking ${ref} marked as no-show.`, {

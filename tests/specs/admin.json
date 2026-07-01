@@ -21,7 +21,7 @@
   ]
 },
 {
-  "name": "Admin capacity summary shows restaurant capacity",
+  "name": "Admin capacity summary shows restaurant capacity for 7 days",
   "steps": [
     {
       "send": { "text": "/admin", "userId": 1 },
@@ -66,7 +66,7 @@
     {
       "send": { "callback": "admin:today" },
       "expect": [
-        { "method": "editMessageText", "payload": {} }
+        { "method": "editMessageText", "payload": { "text": "📋 No bookings for today. Enjoy a quiet day!" } }
       ]
     }
   ]
@@ -84,6 +84,46 @@
       "send": { "callback": "admin:today", "userId": 2 },
       "expect": [
         { "method": "answerCallbackQuery", "payload": { "show_alert": true } }
+      ]
+    }
+  ]
+},
+{
+  "name": "Admin daily summary button works",
+  "steps": [
+    {
+      "send": { "text": "/admin", "userId": 1 },
+      "expect": [
+        { "method": "sendMessage", "payload": {} }
+      ]
+    },
+    {
+      "send": { "callback": "admin:dailysummary" },
+      "expect": [
+        { "method": "editMessageText", "payload": {} }
+      ]
+    }
+  ]
+},
+{
+  "name": "Admin timezone settings panel opens",
+  "steps": [
+    {
+      "send": { "text": "/admin", "userId": 1 },
+      "expect": [
+        { "method": "sendMessage", "payload": {} }
+      ]
+    },
+    {
+      "send": { "callback": "admin:settings" },
+      "expect": [
+        { "method": "editMessageText", "payload": {} }
+      ]
+    },
+    {
+      "send": { "callback": "admin:settings:timezone" },
+      "expect": [
+        { "method": "editMessageText", "payload": {} }
       ]
     }
   ]
