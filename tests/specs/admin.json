@@ -127,4 +127,40 @@
       ]
     }
   ]
+},
+{
+  "name": "No-show callback with non-existent booking shows error",
+  "steps": [
+    {
+      "send": { "text": "/admin", "userId": 1 },
+      "expect": [
+        { "method": "sendMessage", "payload": {} }
+      ]
+    },
+    {
+      "send": { "callback": "admin:no_show:TBL-NONE" },
+      "expect": [
+        { "method": "answerCallbackQuery" },
+        { "method": "editMessageText", "payload": { "text": "Couldn't update that booking." } }
+      ]
+    }
+  ]
+},
+{
+  "name": "Complete callback with non-existent booking shows error",
+  "steps": [
+    {
+      "send": { "text": "/admin", "userId": 1 },
+      "expect": [
+        { "method": "sendMessage", "payload": {} }
+      ]
+    },
+    {
+      "send": { "callback": "admin:complete:TBL-NONE" },
+      "expect": [
+        { "method": "answerCallbackQuery" },
+        { "method": "editMessageText", "payload": { "text": "Couldn't update that booking." } }
+      ]
+    }
+  ]
 }]

@@ -78,7 +78,7 @@
   ]
 },
 {
-  "name": "Full end-to-end booking flow: party size → confirm → cancel",
+  "name": "Full end-to-end booking flow: party size → date → confirm",
   "steps": [
     {
       "send": { "callback": "booking:start" },
@@ -104,6 +104,55 @@
       "expect": [
         { "method": "answerCallbackQuery" },
         { "method": "editMessageText", "payload": { "text": "👋 Welcome! Tap a button below to get started." } }
+      ]
+    }
+  ]
+},
+{
+  "name": "Cancel non-existent booking returns error",
+  "steps": [
+    {
+      "send": { "callback": "booking:cancel" },
+      "expect": [
+        { "method": "answerCallbackQuery" },
+        { "method": "editMessageText", "payload": { "text": "You have no upcoming bookings to cancel." } }
+      ]
+    }
+  ]
+},
+{
+  "name": "Reschedule non-existent booking returns error",
+  "steps": [
+    {
+      "send": { "callback": "booking:reschedule" },
+      "expect": [
+        { "method": "answerCallbackQuery" },
+        { "method": "editMessageText", "payload": { "text": "You have no upcoming bookings to reschedule." } }
+      ]
+    }
+  ]
+},
+{
+  "name": "Custom party size via manual input",
+  "steps": [
+    {
+      "send": { "callback": "booking:start" },
+      "expect": [
+        { "method": "answerCallbackQuery" },
+        { "method": "editMessageText", "payload": { "text": "How many guests?" } }
+      ]
+    },
+    {
+      "send": { "callback": "booking:party:custom" },
+      "expect": [
+        { "method": "answerCallbackQuery" },
+        { "method": "editMessageText", "payload": { "text": "How many guests? Just type the number (up to 20)." } }
+      ]
+    },
+    {
+      "send": { "text": "3" },
+      "expect": [
+        { "method": "sendMessage", "payload": { "text": "Got it — 3 guests. Now pick a date." } }
       ]
     }
   ]
