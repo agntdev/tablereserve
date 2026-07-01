@@ -40,6 +40,9 @@ function makeRawStore() {
     write: async (key: string, value: string): Promise<void> => {
       await raw.write(key, { v: value });
     },
+    delete: async (key: string): Promise<void> => {
+      await raw.delete(key);
+    },
   };
 }
 
@@ -128,6 +131,22 @@ export async function scheduleReminderRaw(
     sent: false,
   };
   await saveReminder(reminder);
+}
+
+/**
+ * Cancel (delete) a scheduled reminder by booking ref.
+ */
+export async function cancelReminder(ref: string): Promise<void> {
+  const s = st();
+  // Remove from index
+  const raw = await s.read(REMINDER_INDEX_KEY);
+  if (raw) {
+    let list: string[] = JSON.parse(raw);
+    list = list.filter((r) => r !== ref);
+    await s.write(REMINDER_INDEX_KEY, JSON.stringify(list));
+  }
+  // Delete the reminder record
+  await st().delete(REMINDER_PREFIX + ref);
 }
 
 async function sendReminderMessage(

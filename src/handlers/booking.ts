@@ -7,7 +7,8 @@ import {
 } from "../toolkit/index.js";
 import { getStore } from "../storage.js";
 import { now, todayDate, addDays } from "../clock.js";
-import { scheduleReminderRaw } from "../reminder.js";
+import { scheduleReminderRaw, cancelReminder } from "../reminder.js";
+import { notifyNewBooking } from "../notifications.js";
 
 export interface BookingSession {
   step?: "idle" | "booking:party_size" | "booking:date" | "booking:time" | "booking:guest_info" | "booking:confirm" | "cancelling" | "reschedule:ref" | "reschedule:date" | "reschedule:time" | "reschedule:confirm";
@@ -272,9 +273,13 @@ async function showGuestInfoPrompt(ctx: Ctx): Promise<void> {
     msg += "\n\nThe owner asks for a few details.";
   }
 
-  // Always allow name
-  msg += "\n\nWhat name should the booking be under? (optional)";
-  rows.push([inlineButton("Skip name", "booking:name:skip")]);
+  if (needsName) {
+    msg += "\n\nWhat name should the booking be under?";
+    rows.push([inlineButton("⬅️ Back", "booking:start")]);
+  } else {
+    msg += "\n\nWhat name should the booking be under? (optional)";
+    rows.push([inlineButton("Skip name", "booking:name:skip")]);
+  }
 
   ctx.session.step = "booking:guest_info";
   await ctx.editMessageText(msg, {
@@ -319,8 +324,13 @@ async function showPhonePrompt(ctx: Ctx): Promise<void> {
   const flow = ctx.session.bookingFlow!;
 
   let msg = "Got it! Do you want to add a phone number? (optional)";
+  const rows: ReturnType<typeof inlineButton>[][] = [];
+
   if (needsPhone) {
     msg = "Please add a contact phone number for the booking.";
+    rows.push([inlineButton("⬅️ Back", "booking:start")]);
+  } else {
+    rows.push([inlineButton("Skip phone", "booking:phone:skip")]);
   }
 
   ctx.session.step = "booking:guest_info";
@@ -328,15 +338,11 @@ async function showPhonePrompt(ctx: Ctx): Promise<void> {
   // Arrived from callback (edit) or text message (reply)?
   if (ctx.callbackQuery) {
     await ctx.editMessageText(msg, {
-      reply_markup: inlineKeyboard([
-        [inlineButton("Skip phone", "booking:phone:skip")],
-      ]),
+      reply_markup: inlineKeyboard(rows),
     });
   } else {
     await ctx.reply(msg, {
-      reply_markup: inlineKeyboard([
-        [inlineButton("Skip phone", "booking:phone:skip")],
-      ]),
+      reply_markup: inlineKeyboard(rows),
     });
   }
 }
@@ -455,9 +461,21 @@ composer.callbackQuery("booking:confirm:yes", async (ctx) => {
   const flow = ctx.session.bookingFlow!;
   const partySize = flow.partySize!;
 
-  // Final availability check (race condition guard)
-  const available = await store.getAvailableCapacity(flow.date!);
-  if (partySize > available) {
+  // Use atomic confirmBooking to guard against race conditions
+  const result = await store.confirmBooking({
+    partySize,
+    date: flow.date!,
+    time: flow.time!,
+    status: "confirmed",
+    guestId: ctx.from!.id,
+    guestInfo: {
+      name: flow.guestName,
+      phone: flow.guestPhone,
+    },
+    createdAt: now().toISOString(),
+  });
+
+  if (!result.success) {
     ctx.session.step = "booking:date";
     await ctx.editMessageText(
       "Sorry, that slot was just taken. Pick another date or time.",
@@ -471,23 +489,7 @@ composer.callbackQuery("booking:confirm:yes", async (ctx) => {
     return;
   }
 
-  // Generate reference and save
-  const ref = store.generateReference();
-  const booking = {
-    referenceCode: ref,
-    partySize,
-    date: flow.date!,
-    time: flow.time!,
-    status: "confirmed" as const,
-    guestId: ctx.from!.id,
-    guestInfo: {
-      name: flow.guestName,
-      phone: flow.guestPhone,
-    },
-    createdAt: now().toISOString(),
-  };
-
-  await store.saveBooking(booking);
+  const ref = result.ref;
 
   // Schedule reminder
   try {
@@ -503,6 +505,13 @@ composer.callbackQuery("booking:confirm:yes", async (ctx) => {
     );
   } catch {
     // Non-fatal — reminder scheduling failure should never block confirmation
+  }
+
+  // Notify the owner
+  try {
+    await notifyNewBooking((c: number | string, t: string, o?: any) => ctx.api.sendMessage(c, t, o), ref);
+  } catch {
+    // Non-fatal
   }
 
   // Clear flow state
@@ -759,19 +768,31 @@ composer.callbackQuery("booking:resched:confirm:yes", async (ctx) => {
   const flow = ctx.session.bookingFlow!;
   const ref = flow.rescheduleRef!;
 
-  // Get existing booking
-  const existing = await store.getBooking(ref);
-  if (!existing) {
+  // Reschedule using atomic index-move
+  const updated = await store.rescheduleBooking(ref, flow.date!, flow.time!);
+  if (!updated) {
     await ctx.editMessageText("Couldn't find the original booking.", {
       reply_markup: inlineKeyboard([[inlineButton("⬅️ Back to menu", "menu:main")]]),
     });
     return;
   }
 
-  // Update booking with new date/time
-  existing.date = flow.date!;
-  existing.time = flow.time!;
-  await store.saveBooking(existing);
+  // Cancel old reminder and schedule a new one
+  try {
+    const config = await store.getVenueConfig();
+    await cancelReminder(ref);
+    await scheduleReminderRaw(
+      ref,
+      ctx.chat!.id,
+      ctx.from!.id,
+      flow.date!,
+      flow.time!,
+      flow.partySize!,
+      config.reminderLeadTime,
+    );
+  } catch {
+    // Non-fatal
+  }
 
   ctx.session.step = "idle";
   ctx.session.bookingFlow = undefined;

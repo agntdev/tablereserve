@@ -1,16 +1,18 @@
 // Admin notification utilities — daily summaries and new-booking alerts.
 // All DM sends are wrapped to tolerate 403 (blocked / never started).
 
-import type { Bot } from "grammy";
-import type { Ctx } from "./bot.js";
 import { getStore } from "./storage.js";
 import { todayDate } from "./clock.js";
+
+// grammY's Api<RawApi>.sendMessage signature is complex — accept a minimal
+// sendMessage function directly.  Handlers pass ctx.api.sendMessage.bind(ctx.api).
+type SendMessage = (chatId: number | string, text: string, opts?: Record<string, unknown>) => Promise<unknown>;
 
 /**
  * Send today's capacity summary to the owner.
  * Call this at a scheduled time (e.g. morning) or on demand.
  */
-export async function sendDailySummary(bot: Bot<Ctx>): Promise<void> {
+export async function sendDailySummary(sendMessage: SendMessage): Promise<void> {
   const store = getStore();
   const owner = await store.getOwnerAccount();
   if (!owner.notificationPrefs.dailySummary) return;
@@ -24,7 +26,7 @@ export async function sendDailySummary(bot: Bot<Ctx>): Promise<void> {
   const pct = capacity > 0 ? Math.round((totalBooked / capacity) * 100) : 0;
 
   try {
-    await bot.api.sendMessage(
+    await sendMessage(
       owner.telegramId,
       `📊 Daily Summary — ${today}\n\n` +
       `📋 ${bookings.length} booking(s)\n` +
@@ -40,7 +42,7 @@ export async function sendDailySummary(bot: Bot<Ctx>): Promise<void> {
 /**
  * Notify the owner about a new booking.
  */
-export async function notifyNewBooking(bot: Bot<Ctx>, ref: string): Promise<void> {
+export async function notifyNewBooking(sendMessage: SendMessage, ref: string): Promise<void> {
   const store = getStore();
   const owner = await store.getOwnerAccount();
   if (!owner.notificationPrefs.newBooking) return;
@@ -50,7 +52,7 @@ export async function notifyNewBooking(bot: Bot<Ctx>, ref: string): Promise<void
   if (!booking) return;
 
   try {
-    await bot.api.sendMessage(
+    await sendMessage(
       owner.telegramId,
       `🆕 New booking!\n\n` +
       `Reference: ${ref}\n` +
@@ -67,7 +69,7 @@ export async function notifyNewBooking(bot: Bot<Ctx>, ref: string): Promise<void
 /**
  * Notify the owner about a no-show.
  */
-export async function notifyNoShow(bot: Bot<Ctx>, ref: string): Promise<void> {
+export async function notifyNoShow(sendMessage: SendMessage, ref: string): Promise<void> {
   const store = getStore();
   const owner = await store.getOwnerAccount();
   if (!owner.notificationPrefs.noShow) return;
@@ -77,7 +79,7 @@ export async function notifyNoShow(bot: Bot<Ctx>, ref: string): Promise<void> {
   if (!booking) return;
 
   try {
-    await bot.api.sendMessage(
+    await sendMessage(
       owner.telegramId,
       `🚫 No-show registered\n\n` +
       `Reference: ${ref}\n` +
