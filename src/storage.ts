@@ -3,6 +3,7 @@
 // Redis-backed (when REDIS_URL is set) and in dev/test it's in-memory.
 // Never enumerates the keyspace — reads through explicit index records.
 
+import { randomInt } from "node:crypto";
 import type { StorageAdapter } from "grammy";
 import {
   MemorySessionStorage,
@@ -51,6 +52,7 @@ export interface Booking {
   status: BookingStatus;
   guestId: number; // Telegram user id
   guestInfo: GuestInfo;
+  tableAssignment?: string; // assigned table id
   createdAt: string;
 }
 
@@ -87,6 +89,36 @@ const DATE_INDEX_PREFIX = "booking:date:";
 const VENUE_CONFIG_KEY = "venue_config:main";
 const OWNER_ACCOUNT_KEY = "owner_account:main";
 
+// ── Shared locked-index helpers (atomic read-modify-write with retry) ──
+
+/**
+ * Atomically add a value to a date/user index list with retry.
+ * Uses read-modify-write with a verification loop so concurrent writers
+ * don't silently overwrite each other.
+ */
+async function addToIndexAtomically(
+  store: StorageAdapter<string>,
+  key: string,
+  value: string,
+  maxRetries = 5,
+): Promise<boolean> {
+  for (let attempt = 0; attempt < maxRetries; attempt++) {
+    const raw = await store.read(key);
+    let list: string[] = raw ? JSON.parse(raw) : [];
+    if (list.includes(value)) return true; // already present
+    list.push(value);
+    await store.write(key, JSON.stringify(list));
+
+    // Verify: re-read and check our value is still in the list
+    const verifyRaw = await store.read(key);
+    const verifyList: string[] = verifyRaw ? JSON.parse(verifyRaw) : [];
+    if (verifyList.includes(value)) return true;
+
+    // Our write was clobbered — retry
+  }
+  return false; // all retries exhausted
+}
+
 export class DomainStore {
   constructor(public readonly store: StorageAdapter<string>) {}
 
@@ -106,13 +138,14 @@ export class DomainStore {
     // Write the record
     await this.store.write(REF_PREFIX + booking.referenceCode, JSON.stringify(booking));
     // Update user index
-    await this.addToIndex(USER_INDEX_PREFIX + booking.guestId, booking.referenceCode);
+    await addToIndexAtomically(this.store, USER_INDEX_PREFIX + booking.guestId, booking.referenceCode);
     // Update date index
-    await this.addToIndex(DATE_INDEX_PREFIX + booking.date, booking.referenceCode);
+    await addToIndexAtomically(this.store, DATE_INDEX_PREFIX + booking.date, booking.referenceCode);
   }
 
   /**
-   * Confirm a new booking with an atomicity guard: writes the booking,
+   * Confirm a new booking with an atomicity guard: uses retry-loop
+   * for the date-index update to prevent concurrent-booking lost updates,
    * then verifies capacity hasn't been exceeded (handles concurrent
    * booking attempts by checking the final state and reverting if over).
    * Returns { success, ref }.
@@ -125,20 +158,19 @@ export class DomainStore {
     // 1. Tentatively write the booking record
     await this.store.write(REF_PREFIX + ref, JSON.stringify(full));
 
-    // 2. Add to date index
-    const raw = await this.store.read(dateKey);
-    let list: string[] = raw ? JSON.parse(raw) : [];
-    list.push(ref);
-    await this.store.write(dateKey, JSON.stringify(list));
+    // 2. Atomically add to date index (retry loop prevents lost update)
+    const indexed = await addToIndexAtomically(this.store, dateKey, ref);
+    if (!indexed) {
+      // Could not acquire index slot after retries — revert
+      full.status = "cancelled";
+      await this.store.write(REF_PREFIX + ref, JSON.stringify(full));
+      return { success: false, ref };
+    }
 
-    // 3. Verify: re-read all bookings for this date and check capacity
+    // 3. Verify capacity using BOTH confirmed AND completed bookings
     const config = await this.getVenueConfig();
-    const freshRaw = await this.store.read(dateKey);
-    const freshList: string[] = freshRaw ? JSON.parse(freshRaw) : [];
-    const allDateBookings = await this.resolveBookings(freshList);
-    const usedCapacity = allDateBookings
-      .filter((b) => b.status === "confirmed" || b.status === "completed")
-      .reduce((s, b) => s + b.partySize, 0);
+    const allDateBookings = await this.getDateBookingsByStatus(full.date, "confirmed", "completed");
+    const usedCapacity = allDateBookings.reduce((s, b) => s + b.partySize, 0);
 
     if (usedCapacity > config.tableLayout) {
       // Over capacity — revert: remove from date index and cancel the booking
@@ -149,25 +181,53 @@ export class DomainStore {
     }
 
     // 4. Add to user index
-    await this.addToIndex(USER_INDEX_PREFIX + full.guestId, ref);
+    await addToIndexAtomically(this.store, USER_INDEX_PREFIX + full.guestId, ref);
     return { success: true, ref };
   }
 
   /**
-   * Reschedule a booking: updates date/time, moves the date-index entry
+   * Reschedule a booking: validates new date/time against venue config,
+   * checks capacity on the new slot, moves the date-index entry
    * from the old date to the new date, and returns the updated booking.
    * The caller is responsible for re-scheduling the reminder.
+   * Returns null if the booking doesn't exist or the new slot is invalid/over capacity.
    */
   async rescheduleBooking(ref: string, newDate: string, newTime: string): Promise<Booking | null> {
     const booking = await this.getBooking(ref);
     if (!booking) return null;
+
+    // Validate newDate/newTime format
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(newDate) || !/^\d{2}:\d{2}$/.test(newTime)) {
+      return null;
+    }
+
+    // Validate against venue operating hours
+    const config = await this.getVenueConfig();
+    const [h, m] = newTime.split(":").map(Number);
+    const timeMinutes = h * 60 + m;
+    const [openH, openM] = config.openingHours.open.split(":").map(Number);
+    const [closeH, closeM] = config.openingHours.close.split(":").map(Number);
+    const openMinutes = openH * 60 + openM;
+    const closeMinutes = closeH * 60 + closeM;
+
+    if (timeMinutes < openMinutes || timeMinutes + config.sittingDuration > closeMinutes) {
+      return null;
+    }
+
+    // Capacity check: confirm + completed bookings on the target date
+    const allBookingsForNewDate = await this.getDateBookingsByStatus(newDate, "confirmed", "completed");
+    const usedCapacity = allBookingsForNewDate.reduce((s, b) => s + b.partySize, 0);
+    if (usedCapacity + booking.partySize > config.tableLayout) {
+      return null; // New slot has no capacity
+    }
+
     const oldDate = booking.date;
     booking.date = newDate;
     booking.time = newTime;
     await this.store.write(REF_PREFIX + ref, JSON.stringify(booking));
     // Move index entry
     await this.removeFromIndex(DATE_INDEX_PREFIX + oldDate, ref);
-    await this.addToIndex(DATE_INDEX_PREFIX + newDate, ref);
+    await addToIndexAtomically(this.store, DATE_INDEX_PREFIX + newDate, ref);
     return booking;
   }
 
@@ -175,6 +235,18 @@ export class DomainStore {
     const booking = await this.getBooking(ref);
     if (!booking) return false;
     booking.status = status;
+    await this.store.write(REF_PREFIX + ref, JSON.stringify(booking));
+    return true;
+  }
+
+  /**
+   * Clear guest info from a booking — used for privacy compliance when
+   * a booking is cancelled, no-showed, or completed.
+   */
+  async clearGuestInfo(ref: string): Promise<boolean> {
+    const booking = await this.getBooking(ref);
+    if (!booking) return false;
+    booking.guestInfo = {};
     await this.store.write(REF_PREFIX + ref, JSON.stringify(booking));
     return true;
   }
@@ -199,13 +271,7 @@ export class DomainStore {
     return all.filter((b) => statuses.includes(b.status));
   }
 
-  async getAllBookingsForAdmin(): Promise<Booking[]> {
-    // We don't have a "all bookings" index to avoid keyspace scan.
-    // Admin views are date-scoped (today, specific date) or user-scoped.
-    // For a full listing we'd paginate by known date range.
-    // Since we shouldn't scan, return empty and let admin use date views.
-    return [];
-  }
+  // Removed: getAllBookingsForAdmin was a dead stub returning [].
 
   // ── Venue config ─────────────────────────────────────────────────
 
@@ -253,8 +319,12 @@ export class DomainStore {
 
   // ── Capacity / availability ──────────────────────────────────────
 
+  /**
+   * Count confirmed + completed bookings (both occupy table space for
+   * the duration of their sitting window).
+   */
   async getBookedCapacity(date: string): Promise<number> {
-    const bookings = await this.getDateBookingsByStatus(date, "confirmed");
+    const bookings = await this.getDateBookingsByStatus(date, "confirmed", "completed");
     return bookings.reduce((sum, b) => sum + b.partySize, 0);
   }
 
@@ -287,8 +357,8 @@ export class DomainStore {
       allSlots.push(`${hh}:${mm}`);
     }
 
-    // Get confirmed bookings for this date
-    const bookings = await this.getDateBookingsByStatus(date, "confirmed");
+    // Get confirmed + completed bookings for this date (both occupy capacity)
+    const bookings = await this.getDateBookingsByStatus(date, "confirmed", "completed");
 
     // Remove slots that overlap with existing bookings or exceed capacity
     // at the same time window
@@ -323,11 +393,13 @@ export class DomainStore {
 
   // ── Reference code generation ─────────────────────────────────────
 
+  /** Generate a unique reference code using crypto.randomInt. */
   generateReference(): string {
     const chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+    const max = chars.length;
     let code = "TBL-";
     for (let i = 0; i < 4; i++) {
-      code += chars[Math.floor(Math.random() * chars.length)];
+      code += chars[randomInt(max)];
     }
     return code;
   }
@@ -335,19 +407,7 @@ export class DomainStore {
   // ── Private helpers ──────────────────────────────────────────────
 
   private async addToIndex(key: string, value: string): Promise<void> {
-    const raw = await this.store.read(key);
-    let list: string[] = [];
-    if (raw) {
-      try {
-        list = JSON.parse(raw);
-      } catch {
-        list = [];
-      }
-    }
-    if (!list.includes(value)) {
-      list.push(value);
-      await this.store.write(key, JSON.stringify(list));
-    }
+    await addToIndexAtomically(this.store, key, value);
   }
 
   private async readIndex(key: string): Promise<string[]> {

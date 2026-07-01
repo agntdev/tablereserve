@@ -8,7 +8,7 @@ import {
 import { getStore } from "../storage.js";
 import { now, todayDate, addDays } from "../clock.js";
 import { scheduleReminderRaw, cancelReminder } from "../reminder.js";
-import { notifyNewBooking } from "../notifications.js";
+import { notifyNewBooking, notifyCancel } from "../notifications.js";
 
 export interface BookingSession {
   step?: "idle" | "booking:party_size" | "booking:date" | "booking:time" | "booking:guest_info" | "booking:confirm" | "cancelling" | "reschedule:ref" | "reschedule:date" | "reschedule:time" | "reschedule:confirm";
@@ -613,6 +613,27 @@ composer.callbackQuery(/^booking:cancel:confirm:([A-Z0-9-]+)$/, async (ctx) => {
     return;
   }
 
+  // Schedule reminder cancellation
+  try {
+    await cancelReminder(ref);
+  } catch {
+    // Non-fatal
+  }
+
+  // Notify the guest about the cancellation
+  try {
+    await notifyCancel((c: number | string, t: string, o?: any) => ctx.api.sendMessage(c, t, o), ref);
+  } catch {
+    // Non-fatal
+  }
+
+  // Clear guest info for privacy
+  try {
+    await store.clearGuestInfo(ref);
+  } catch {
+    // Non-fatal
+  }
+
   await ctx.editMessageText(`✅ Booking ${ref} cancelled.`, {
     reply_markup: inlineKeyboard([[inlineButton("⬅️ Back to menu", "menu:main")]]),
   });
@@ -679,9 +700,11 @@ composer.callbackQuery(/^booking:resched:([A-Z0-9-]+)$/, async (ctx) => {
   };
   ctx.session.step = "reschedule:date";
 
-  // Show date picker excluding current date
+  // Show date picker with lead-time check (matching getEligibleDates logic)
   const config = await store.getVenueConfig();
   const tz = config.timezone;
+  const leadMs = config.leadTime * 60000;
+  const nowMs = now().getTime();
 
   const rows = [];
   const dateButtons = [];
@@ -689,6 +712,12 @@ composer.callbackQuery(/^booking:resched:([A-Z0-9-]+)$/, async (ctx) => {
   for (let i = 1; i <= 14; i++) {
     const d = addDays(i, tz);
     if (d === booking.date) continue; // exclude current date
+
+    // Lead-time check: skip dates before the lead-time window
+    const [y, mon, day] = d.split("-").map(Number);
+    const dateStart = new Date(Date.UTC(y, mon - 1, day)).getTime();
+    if (dateStart + 86400000 <= nowMs + leadMs) continue;
+
     const available = await store.getAvailableCapacity(d);
     if (available < booking.partySize) continue;
 

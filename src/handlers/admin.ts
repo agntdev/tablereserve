@@ -517,6 +517,21 @@ composer.callbackQuery(/^admin:no_show:([A-Z0-9-]+)$/, async (ctx) => {
     return;
   }
 
+  // Clear guest info for privacy
+  try {
+    await store.clearGuestInfo(ref);
+  } catch {
+    // Non-fatal
+  }
+
+  // Cancel any scheduled reminder
+  try {
+    const { cancelReminder } = await import("../reminder.js");
+    await cancelReminder(ref);
+  } catch {
+    // Non-fatal
+  }
+
   // Notify owner about the no-show
   try {
     await notifyNoShow((c: number | string, t: string, o?: any) => ctx.api.sendMessage(c, t, o), ref);
@@ -542,6 +557,13 @@ composer.callbackQuery(/^admin:complete:([A-Z0-9-]+)$/, async (ctx) => {
       reply_markup: inlineKeyboard([[inlineButton("⬅️ Back to admin", "admin:back")]]),
     });
     return;
+  }
+
+  // Clear guest info for privacy
+  try {
+    await store.clearGuestInfo(ref);
+  } catch {
+    // Non-fatal
   }
 
   await ctx.editMessageText(`✔️ Booking ${ref} marked as completed.`, {

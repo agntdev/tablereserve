@@ -67,6 +67,27 @@ export async function notifyNewBooking(sendMessage: SendMessage, ref: string): P
 }
 
 /**
+ * Notify the guest that their booking was cancelled.
+ */
+export async function notifyCancel(sendMessage: SendMessage, ref: string): Promise<void> {
+  const store = getStore();
+  const booking = await store.getBooking(ref);
+  if (!booking) return;
+
+  try {
+    await sendMessage(
+      booking.guestId,
+      `Your booking (${ref}) has been cancelled.\n\n` +
+      `Tap /start to book again if you'd like.`,
+    );
+  } catch (err: any) {
+    if (err?.error_code !== 403) {
+      console.error("[cancel] failed to notify guest:", err);
+    }
+  }
+}
+
+/**
  * Notify the owner about a no-show.
  */
 export async function notifyNoShow(sendMessage: SendMessage, ref: string): Promise<void> {
